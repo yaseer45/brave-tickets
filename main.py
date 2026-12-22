@@ -56,13 +56,37 @@ POINTS_PER_TICKET = {"تعويض":2, "سيناريو":5, "طلب رتبة":2, "�
 
 FILE="points.json"
 RAQABA_FILE="raqaba_points.json"
+TICKETS_FILE="tickets.json"
 CLAIM_LOCKS = {}
-# ذاكرة المستلمين - عشان الالغاء يفتح التكت على طول لاي رقابي ثاني
 CLAIMED_BY = {}
+
 def get_lock(ch_id):
     if ch_id not in CLAIM_LOCKS:
         CLAIM_LOCKS[ch_id] = asyncio.Lock()
     return CLAIM_LOCKS[ch_id]
+
+# ===== ملف التكتات - النوع + المستلم - عشان ما نعتمد على التوبيك =====
+def load_tickets():
+    try:
+        with open(TICKETS_FILE,"r") as f: return json.load(f)
+    except: return {}
+def save_tickets(d):
+    with open(TICKETS_FILE,"w") as f: json.dump(d,f)
+def get_ticket_info(ch_id):
+    return load_tickets().get(str(ch_id), {})
+def set_ticket_info(ch_id, ttype=None, opener=None, claimed=None, clear_claimed_flag=False):
+    d = load_tickets()
+    info = d.get(str(ch_id), {})
+    if ttype is not None: info["type"] = ttype
+    if opener is not None: info["opener"] = opener
+    if clear_claimed_flag: info["claimed"] = None
+    elif claimed is not None: info["claimed"] = claimed
+    d[str(ch_id)] = info
+    save_tickets(d)
+    if clear_claimed_flag:
+        CLAIMED_BY.pop(int(ch_id), None)
+    elif claimed is not None:
+        CLAIMED_BY[int(ch_id)] = int(claimed)
 
 def load():
     try:
@@ -96,6 +120,10 @@ def can_edit_raqaba(m): return SUPERVISOR_EDIT_ROLE in [r.id for r in m.roles] o
 def is_only_admin(m): return ADMIN_ROLE in [r.id for r in m.roles] or m.guild_permissions.administrator
 
 def get_ttype_from_channel(ch):
+    # اول شي من الملف - مضمون
+    info = get_ticket_info(ch.id)
+    if info.get("type"):
+        return info["type"]
     topic = ch.topic or ""
     name = ch.name or ""
     for k in POINTS_PER_TICKET:
@@ -104,10 +132,13 @@ def get_ttype_from_channel(ch):
     return None
 
 def get_opener_id(ch):
+    info = get_ticket_info(ch.id)
+    if info.get("opener"):
+        return int(info["opener"])
     try:
         topic = ch.topic or ""
         first = topic.split("|")[0]
-        uid = first.split("-")[0]
+        uid = first.split("-")[0].strip()
         if uid.isdigit(): return int(uid)
     except: pass
     return None
@@ -130,7 +161,7 @@ async def send_log(guild, embed, ttype=None, channel=None, file=None):
         if file: await ch.send(embed=embed, file=file)
         else: await ch.send(embed=embed)
 
-def get_claimed(topic):
+def get_claimed_old(topic):
     if not topic or "claimed:" not in topic: return None
     try: return int(topic.split("claimed:")[1].split("|")[0])
     except: return None
@@ -141,25 +172,31 @@ def remove_claimed(topic):
     parts = [p for p in parts if not p.startswith("claimed:")]
     return "|".join(parts)
 
-# الدالة الجديدة: تجيب المستلم من الذاكرة اولا، واذا مو موجود تجيبه من التوبيك
 def get_claimed_for_channel(ch):
+    # من الذاكرة اولا، بعدين من الملف، اخر شي التوبيك - عشان ما يعلق
     if ch.id in CLAIMED_BY:
         return CLAIMED_BY[ch.id]
-    c = get_claimed(ch.topic)
+    info = get_ticket_info(ch.id)
+    if info.get("claimed"):
+        CLAIMED_BY[ch.id] = int(info["claimed"])
+        return int(info["claimed"])
+    c = get_claimed_old(ch.topic)
     if c:
         CLAIMED_BY[ch.id] = c
+        set_ticket_info(ch.id, claimed=c)
     return c
 
 async def set_claimed(ch, user_id):
     CLAIMED_BY[ch.id] = int(user_id)
+    set_ticket_info(ch.id, claimed=int(user_id))
     try:
         base = remove_claimed(ch.topic or "")
         await ch.edit(topic=f"{base}|claimed:{user_id}" if base else f"claimed:{user_id}")
     except: pass
 
 async def clear_claimed(ch):
-    # اهم شي: نمسح من الذاكرة عشان الثاني يقدر يستلم على طول
     CLAIMED_BY.pop(ch.id, None)
+    set_ticket_info(ch.id, clear_claimed_flag=True)
     try:
         await ch.edit(topic=remove_claimed(ch.topic or ""))
     except: pass
@@ -189,28 +226,34 @@ async def resolve_user(guild, text):
     except: pass
     return None
 
+# ===== ترانسكربت بالعربي كامل =====
 async def build_transcript(ch, ttype, opener_id, reason, closer):
     lines = []
-    lines.append(f"=== Brave Town - Transcript ===")
-    lines.append(f"التذكرة: {ch.name}")
-    lines.append(f"النوع: {ttype}")
-    lines.append(f"صاحب التكت: <@{opener_id}> ({opener_id})" if opener_id else "صاحب التكت: غير معروف")
-    lines.append(f"قفلها: {closer} ({closer.id})")
+    lines.append(f"========== سجل محادثة التذكرة - Brave Town ==========")
+    lines.append(f"اسم التذكرة: {ch.name}")
+    lines.append(f"نوع التذكرة: {ttype}")
+    lines.append(f"صاحب التذكرة: <@{opener_id}> - الايدي: {opener_id}" if opener_id else "صاحب التذكرة: غير معروف")
+    claimed = get_claimed_for_channel(ch)
+    lines.append(f"اللي كان مستلمها: <@{claimed}> - الايدي: {claimed}" if claimed else "اللي كان مستلمها: محد استلمها")
+    lines.append(f"اللي قفلها: {closer} - الايدي: {closer.id}")
     lines.append(f"سبب القفل: {reason}")
     lines.append(f"تاريخ القفل: {datetime.now().strftime('%d/%m/%Y %H:%M')}")
-    lines.append("="*50)
+    lines.append("="*55)
+    lines.append("المحادثة كاملة:")
     lines.append("")
     try:
         async for msg in ch.history(limit=None, oldest_first=True):
-            if msg.author.bot and "معلومات تذكرة" in (msg.embeds[0].title if msg.embeds else ""):
+            if msg.author.bot and msg.embeds and "معلومات تذكرة" in (msg.embeds[0].title or ""):
                 continue
             time = msg.created_at.strftime("%d/%m %H:%M")
-            author = f"{msg.author.name} ({msg.author.id})"
+            author = f"{msg.author.name} - الايدي: {msg.author.id}"
             content = msg.content or ""
             if msg.embeds:
                 for emb in msg.embeds:
+                    if emb.title:
+                        content += f"\n[عنوان الامبد]: {emb.title}"
                     if emb.description:
-                        content += f"\n[امبد]: {emb.description[:500]}"
+                        content += f"\n[نص الامبد]: {emb.description[:800]}"
             if msg.attachments:
                 for att in msg.attachments:
                     content += f"\n[مرفق]: {att.url}"
@@ -219,8 +262,10 @@ async def build_transcript(ch, ttype, opener_id, reason, closer):
             lines.append(f"[{time}] {author}: {content}")
     except Exception as e:
         lines.append(f"خطأ بجلب الرسايل: {e}")
+    lines.append("")
+    lines.append("========== نهاية المحادثة ==========")
     text = "\n".join(lines)
-    return discord.File(io.BytesIO(text.encode("utf-8")), filename=f"transcript-{ch.name}.txt")
+    return discord.File(io.BytesIO(text.encode("utf-8")), filename=f"محادثة-{ch.name}.txt")
 
 class RenameModal(discord.ui.Modal, title="تغيير اسم التذكرة"):
     name = discord.ui.TextInput(label="الاسم الجديد", placeholder="مثال: ticket-yaseer", required=True)
@@ -248,9 +293,15 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
             total_txt = f"\n+{pts} نقطة لـ <@{claimed}> - صار عنده {total} نقطة"
         else:
             total_txt = "\nما فيه مستلم، ما انحسبت نقاط لأحد"
-        e = discord.Embed(title="تم قفل التذكرة", description=f"التذكرة: {ch.name}\nالنوع: {ttype}\nالسبب:\n{self.reason.value}\nقفله: {interaction.user.mention}{total_txt}\n\nتم ارفاق ملف فيه كل رسايل التكت 👇", color=0xff0000)
+        # امبد اللوق بالعربي كامل
+        e = discord.Embed(title="تم قفل التذكرة", description=f"**التذكرة:** {ch.name}\n**النوع:** {ttype}\n**صاحب التذكرة:** <@{opener_id}>\n**اللي كان مستلمها:** <@{claimed}>" if claimed else f"**التذكرة:** {ch.name}\n**النوع:** {ttype}\n**صاحب التذكرة:** <@{opener_id}>\n**اللي كان مستلمها:** محد استلمها", color=0xff0000)
+        e.add_field(name="سبب القفل", value=self.reason.value, inline=False)
+        e.add_field(name="قفله", value=f"{interaction.user.mention}", inline=True)
+        e.add_field(name="النقاط", value=total_txt.strip() or "ما انحسبت نقاط", inline=True)
+        e.add_field(name="المحادثة", value="المحادثة كاملة بالملف تحت 👇", inline=False)
         if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
         if interaction.guild.icon: e.set_thumbnail(url=interaction.guild.icon.url)
+        e.set_footer(text="Brave Town | سجل التكتات")
         transcript_file = await build_transcript(ch, ttype, opener_id, self.reason.value, interaction.user)
         await send_log(interaction.guild, e, ttype=ttype, file=transcript_file)
         if opener_id:
@@ -263,6 +314,9 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
             except: pass
         await interaction.response.send_message(embed=e)
         CLAIMED_BY.pop(ch.id, None)
+        d = load_tickets()
+        d.pop(str(ch.id), None)
+        save_tickets(d)
         await asyncio.sleep(4)
         try: await ch.delete(reason=self.reason.value)
         except: pass
@@ -373,11 +427,15 @@ class OpenModal(discord.ui.Modal):
         for ch in g.text_channels:
             if ch.topic and f"{interaction.user.id}-{self.ttype}" in ch.topic:
                 return await interaction.response.send_message(f"عندك تكت {self.ttype} مفتوح! {ch.mention}", ephemeral=True)
+            info = get_ticket_info(ch.id)
+            if info.get("opener") == str(interaction.user.id) and info.get("type") == self.ttype:
+                return await interaction.response.send_message(f"عندك تكت {self.ttype} مفتوح! {ch.mention}", ephemeral=True)
         cat=g.get_channel(CATS[self.ttype])
         ow={g.default_role: discord.PermissionOverwrite(view_channel=False), interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, attach_files=True), g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)}
         mr=g.get_role(MENTIONS[self.ttype])
         if mr: ow[mr]=discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
         ch=await g.create_text_channel(name=f"ticket-{interaction.user.name}"[:90], category=cat, overwrites=ow, topic=f"{interaction.user.id}-{self.ttype}")
+        set_ticket_info(ch.id, ttype=self.ttype, opener=str(interaction.user.id), clear_claimed_flag=True)
         ans=""
         for c in self.children: ans+=f"**{c.label}:**\n```\n{c.value}\n```\n"
         e=discord.Embed(title="معلومات تذكرة", description=f"صاحب التذكرة\n{interaction.user.mention}\n\nرقم التذكرة\n#{ch.id}\n\n{ans}", color=0x2a0a5e)
@@ -496,8 +554,8 @@ async def on_message(message):
         await bot.process_commands(message)
         return
     content = message.content.strip()
-    ttype = get_ttype_from_channel(message.channel) if message.channel.topic else None
-    # --- المشرف يلغي استلام اي رقابي
+    # لازم نجيب نوع التكت من الملف - مو من التوبيك اللي يعلق
+    ttype = get_ttype_from_channel(message.channel)
     if content == "---" and ttype in ["تعويض","سيناريو"]:
         if not can_edit_raqaba(message.author):
             await message.channel.send(embed=discord.Embed(title="للمشرف بس!", description=f"{message.author.mention}\n`---` للمشرف فقط عشان يلغي استلام الرقابي", color=0xff0000))
@@ -532,6 +590,7 @@ async def on_message(message):
                 await bot.process_commands(message); return
             await set_claimed(message.channel, message.author.id)
             total = add_raqaba(message.author.id, 1)
+            # نفس رسالة الاول بالضبط
             e = discord.Embed(title="✅ تم استلام التكت", description=f"**المستلم:** {message.author.mention}\n**نوع التكت:** {ttype}\n**التكت:** {message.channel.mention}\n\n**🎁 جتك نقطة!**\n**نقاطك الحين:** `{total} نقطة رقابة`", color=0x00ff00)
             if message.guild.banner: e.set_image(url=message.guild.banner.url)
             if message.guild.icon: e.set_thumbnail(url=message.guild.icon.url)
