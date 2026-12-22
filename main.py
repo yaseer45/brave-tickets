@@ -1,4 +1,4 @@
-import os, json, asyncio, threading
+import os, json, asyncio, threading, io
 from http.server import BaseHTTPRequestHandler, HTTPServer
 def keep_alive():
     port = int(os.environ.get("PORT", 10000))
@@ -21,6 +21,7 @@ PANEL_ROOM = 1551201826626474044
 LOG_ROOM = 1575600973861228695
 ADMIN_ROLE = 1550653877282410596
 MIDDLE_ROLE = 1556683119984255016
+HIGH_ROLE = 1552040939487363203
 
 LOGS = {
     "تعويض": 1552720241220391064,
@@ -71,21 +72,32 @@ def get_ttype_from_channel(ch):
             return k
     return None
 
-async def send_log(guild, embed, ttype=None, channel=None):
+def get_opener_id(ch):
+    try:
+        topic = ch.topic or ""
+        first = topic.split("|")[0]
+        uid = first.split("-")[0]
+        if uid.isdigit(): return int(uid)
+    except: pass
+    return None
+
+async def send_log(guild, embed, ttype=None, channel=None, file=None):
     log_id = None
     if channel:
         log_id = channel.id if hasattr(channel, "id") else None
         if log_id:
             ch = guild.get_channel(log_id)
             if ch:
-                await ch.send(embed=embed)
+                await ch.send(embed=embed, file=file)
                 return
     if ttype and ttype in LOGS:
         log_id = LOGS[ttype]
     else:
         log_id = LOG_ROOM
     ch = guild.get_channel(log_id)
-    if ch: await ch.send(embed=embed)
+    if ch:
+        if file: await ch.send(embed=embed, file=file)
+        else: await ch.send(embed=embed)
 
 def get_claimed(topic):
     if not topic or "claimed:" not in topic: return None
@@ -99,19 +111,15 @@ def remove_claimed(topic):
     return "|".join(parts)
 
 async def resolve_user(guild, text):
-    # يقبل: ايدي، منشن <@123>، @yaseer، yaseer، yaseer#1234
     if not text: return None
     t = text.strip().replace("<@","").replace("<@!","").replace(">","").replace("@","").strip()
-    # اذا ايدي
     if t.isdigit():
         try: return await bot.fetch_user(int(t))
         except: pass
         m = guild.get_member(int(t))
         if m: return m
-    # اذا يوزر#رقم
     if "#" in t:
         t = t.split("#")[0]
-    # دور بالاسم
     m = guild.get_member_named(t)
     if m: return m
     t_low = t.lower()
@@ -121,12 +129,46 @@ async def resolve_user(guild, text):
     for m in guild.members:
         if m.name.lower().startswith(t_low) or m.display_name.lower().startswith(t_low):
             return m
-    # اخر محاولة: بحث بالسيرفر
     try:
         async for m in guild.search_members(t, limit=5):
             return m
     except: pass
     return None
+
+async def build_transcript(ch, ttype, opener_id, reason, closer):
+    lines = []
+    lines.append(f"=== Brave Town - Transcript ===")
+    lines.append(f"التذكرة: {ch.name}")
+    lines.append(f"النوع: {ttype}")
+    lines.append(f"صاحب التكت: <@{opener_id}> ({opener_id})" if opener_id else "صاحب التكت: غير معروف")
+    lines.append(f"قفلها: {closer} ({closer.id})")
+    lines.append(f"سبب القفل: {reason}")
+    lines.append(f"تاريخ القفل: {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+    lines.append("="*50)
+    lines.append("")
+    try:
+        async for msg in ch.history(limit=None, oldest_first=True):
+            if msg.author.bot and "معلومات تذكرة" in (msg.embeds[0].title if msg.embeds else ""):
+                continue
+            time = msg.created_at.strftime("%d/%m %H:%M")
+            author = f"{msg.author.name} ({msg.author.id})"
+            content = msg.content or ""
+            # اذا فيه امبد
+            if msg.embeds:
+                for emb in msg.embeds:
+                    if emb.description:
+                        content += f"\n[امبد]: {emb.description[:500]}"
+            # اذا فيه مرفقات
+            if msg.attachments:
+                for att in msg.attachments:
+                    content += f"\n[مرفق]: {att.url}"
+            if not content.strip():
+                content = "[رسالة بدون نص - صورة / امبد]"
+            lines.append(f"[{time}] {author}: {content}")
+    except Exception as e:
+        lines.append(f"خطأ بجلب الرسايل: {e}")
+    text = "\n".join(lines)
+    return discord.File(io.BytesIO(text.encode("utf-8")), filename=f"transcript-{ch.name}.txt")
 
 class RenameModal(discord.ui.Modal, title="تغيير اسم التذكرة"):
     name = discord.ui.TextInput(label="الاسم الجديد", placeholder="مثال: ticket-yaseer", required=True)
@@ -143,6 +185,7 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
     async def on_submit(self, interaction):
         ch = interaction.channel
         claimed = get_claimed(ch.topic)
+        opener_id = get_opener_id(ch)
         ttype = get_ttype_from_channel(ch) or "تعويض"
         pts = POINTS_PER_TICKET.get(ttype,2)
         total_txt=""
@@ -151,10 +194,20 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
             total_txt = f"\n+{pts} نقطة لـ <@{claimed}> - صار عنده {total} نقطة"
         else:
             total_txt = "\nما فيه مستلم، ما انحسبت نقاط لأحد"
-        e = discord.Embed(title="تم قفل التذكرة", description=f"التذكرة: {ch.name}\nالنوع: {ttype}\nالسبب:\n{self.reason.value}\nقفله: {interaction.user.mention}{total_txt}", color=0xff0000)
+        e = discord.Embed(title="تم قفل التذكرة", description=f"التذكرة: {ch.name}\nالنوع: {ttype}\nالسبب:\n{self.reason.value}\nقفله: {interaction.user.mention}{total_txt}\n\nتم ارفاق ملف فيه كل رسايل التكت 👇", color=0xff0000)
         if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
         if interaction.guild.icon: e.set_thumbnail(url=interaction.guild.icon.url)
-        await send_log(interaction.guild, e, ttype=ttype)
+        # سوي ملف الترانسكربت قبل ما ينحذف الروم
+        transcript_file = await build_transcript(ch, ttype, opener_id, self.reason.value, interaction.user)
+        await send_log(interaction.guild, e, ttype=ttype, file=transcript_file)
+        if opener_id:
+            try:
+                opener = await bot.fetch_user(opener_id)
+                dm = discord.Embed(title="تم اغلاق تذكرتك", description=f"السيرفر: {interaction.guild.name}\nالتذكرة: {ch.name}\nالنوع: {ttype}\n\nسبب الاغلاق:\n{self.reason.value}\n\nاغلقها: {interaction.user.mention}", color=0xff0000)
+                if interaction.guild.banner: dm.set_image(url=interaction.guild.banner.url)
+                if interaction.guild.icon: dm.set_thumbnail(url=interaction.guild.icon.url)
+                await opener.send(embed=dm)
+            except: pass
         await interaction.response.send_message(embed=e)
         await asyncio.sleep(4)
         try: await ch.delete(reason=self.reason.value)
@@ -182,6 +235,7 @@ class SettingsView(discord.ui.View):
         discord.SelectOption(label="قفل التذكرة", emoji="🔒", value="close"),
         discord.SelectOption(label="استدعاء شخص", emoji="📩", value="summon"),
         discord.SelectOption(label="استدعاء الوسطى", emoji="📢", value="summon_middle"),
+        discord.SelectOption(label="استدعاء العليا", emoji="👑", value="summon_high"),
     ])
     async def select(self, interaction, select):
         v = select.values[0]
@@ -192,6 +246,10 @@ class SettingsView(discord.ui.View):
             if not is_middle(interaction.user):
                 return await interaction.response.send_message("الوسطى وفوق بس!", ephemeral=True)
             await interaction.response.send_message(f"<@&{MIDDLE_ROLE}> تم استدعائكم الى التذكرة {interaction.channel.mention} بواسطة {interaction.user.mention}")
+        elif v=="summon_high":
+            if not is_middle(interaction.user):
+                return await interaction.response.send_message("الوسطى وفوق بس!", ephemeral=True)
+            await interaction.response.send_message(f"<@&{HIGH_ROLE}> تم استدعائكم الى التذكرة {interaction.channel.mention} بواسطة {interaction.user.mention}")
 
 class TicketButtons(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
@@ -228,6 +286,7 @@ class TicketButtons(discord.ui.View):
 class OpenModal(discord.ui.Modal):
     def __init__(self, ttype):
         super().__init__(title=f"تكت {ttype}"); self.ttype=ttype
+        self.q3 = None
         if ttype=="سيناريو":
             self.q1=discord.ui.TextInput(label="اسم السيناريو؟", required=True)
             self.q2=discord.ui.TextInput(label="العدد + الوقت؟", required=True)
@@ -235,7 +294,6 @@ class OpenModal(discord.ui.Modal):
         elif ttype=="تعويض":
             self.q1=discord.ui.TextInput(label="وش خسرت؟", required=True)
             self.q2=discord.ui.TextInput(label="كيف خسرت؟", required=True)
-            self.q3=discord.ui.TextInput(label="دليل - رابط", required=False)
         elif ttype=="طلب رتبة":
             self.q1=discord.ui.TextInput(label="وش الرتبة؟", required=True)
             self.q2=discord.ui.TextInput(label="عمرك + خبرتك؟", required=True)
@@ -243,7 +301,6 @@ class OpenModal(discord.ui.Modal):
         elif ttype=="شكوى":
             self.q1=discord.ui.TextInput(label="اسم الاداري / الرقابي؟", required=True)
             self.q2=discord.ui.TextInput(label="وش سوى؟", style=discord.TextStyle.paragraph, required=True)
-            self.q3=discord.ui.TextInput(label="دليل - رابط", required=False)
         elif ttype=="دعم فني":
             self.q1=discord.ui.TextInput(label="وش مشكلتك؟", required=True)
             self.q2=discord.ui.TextInput(label="متى بدت؟", required=True)
@@ -252,7 +309,8 @@ class OpenModal(discord.ui.Modal):
             self.q1=discord.ui.TextInput(label="وش تبي تشتري؟", required=True)
             self.q2=discord.ui.TextInput(label="طريقة الدفع؟", required=True)
             self.q3=discord.ui.TextInput(label="تفاصيل زيادة", style=discord.TextStyle.paragraph, required=True)
-        self.add_item(self.q1); self.add_item(self.q2); self.add_item(self.q3)
+        self.add_item(self.q1); self.add_item(self.q2)
+        if self.q3: self.add_item(self.q3)
     async def on_submit(self, interaction):
         g=interaction.guild
         for ch in g.text_channels:
