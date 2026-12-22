@@ -129,7 +129,6 @@ def can_claim_raqaba(m):
     if ADMIN_ROLE in roles: return True
     if m.guild_permissions.administrator: return True
     return False
-# تحويل الاستلام: رتبة التحويل + المشرف + الاداري بس
 def can_transfer(m):
     roles = [r.id for r in m.roles]
     if TRANSFER_ROLE in roles: return True
@@ -384,7 +383,6 @@ class SummonModal(discord.ui.Modal, title="استدعاء شخص"):
         except: pass
         await interaction.response.send_message(f"تم استدعاء {user.mention} (`{user.name}`) بالخاص", ephemeral=True)
 
-# تحويل الاستلام
 class TransferModal(discord.ui.Modal, title="تحويل استلام الى شخص"):
     user_input = discord.ui.TextInput(label="يوزر الشخص الجديد", placeholder="مثال: yaseer او @yaseer او الايدي", required=True)
     reason = discord.ui.TextInput(label="سبب التحويل", placeholder="مثال: مشغول / طلب منه", style=discord.TextStyle.paragraph, required=True)
@@ -408,20 +406,16 @@ class TransferModal(discord.ui.Modal, title="تحويل استلام الى شخ
             if not old2:
                 return await interaction.response.send_message("محد مستلمها الحين!", ephemeral=True)
             await force_claim(ch, new_user.id)
-            # الرقابة / تعويض و سيناريو: نقل النقطة
-            points_txt = ""
-            if ttype in ["تعويض","سيناريو"]:
-                old_total = add_raqaba(old2, -1)
-                new_total = add_raqaba(new_user.id, 1)
-                points_txt = f"\n**النقاط:**\n<@{old2}> راحت منه نقطة، صار عنده `{old_total}`\n{new_user.mention} جته نقطة، صار عنده `{new_total}`"
-            else:
-                points_txt = f"\n**النقاط:** ما تغيرت، التحويل بس ينقل الاستلام"
+            # نقل نقطة الاستلام: تنشال من القديم وتروح للجديد - لكل التكتات
+            old_total = add_raqaba(old2, -1)
+            new_total = add_raqaba(new_user.id, 1)
+            points_txt = f"\n**نقل النقاط:**\n💔 <@{old2}> انشالت منه نقطة، صار عنده `{old_total} نقطة رقابة`\n🎁 {new_user.mention} راحت له النقطة، صار عنده `{new_total} نقطة رقابة`"
             e = discord.Embed(title="🔄 تم تحويل الاستلام", description=f"**التكت:** {ch.mention}\n**النوع:** {ttype}\n**من:** <@{old2}>\n**الى:** {new_user.mention}\n**حوله:** {interaction.user.mention}\n**السبب:** {self.reason.value}{points_txt}", color=0x00ccff)
             if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
             if interaction.guild.icon: e.set_thumbnail(url=interaction.guild.icon.url)
-            e.set_footer(text="Brave Town | تحويل الاستلام")
+            e.set_footer(text="Brave Town | تحويل الاستلام - نقل النقطة")
             await interaction.response.send_message(embed=e)
-            await send_log(interaction.guild, discord.Embed(title="تحويل استلام", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nمن: <@{old2}>\nالى: {new_user.mention}\nحوله: {interaction.user.mention}\nالسبب: {self.reason.value}{points_txt}", color=0x00ccff), ttype=ttype)
+            await send_log(interaction.guild, discord.Embed(title="تحويل استلام - نقل نقطة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nمن: <@{old2}> - صار عنده {old_total}\nالى: {new_user.mention} - صار عنده {new_total}\nحوله: {interaction.user.mention}\nالسبب: {self.reason.value}", color=0x00ccff), ttype=ttype)
 
 class SettingsView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
