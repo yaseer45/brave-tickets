@@ -22,6 +22,8 @@ LOG_ROOM = 1575600973861228695
 ADMIN_ROLE = 1550653877282410596
 MIDDLE_ROLE = 1556683119984255016
 HIGH_ROLE = 1552040939487363203
+RAQABA_HEAD_ROLE = ADMIN_ROLE
+SUPERVISOR_ROLE = MIDDLE_ROLE
 
 LOGS = {
     "تعويض": 1552720241220391064,
@@ -51,6 +53,13 @@ MENTIONS = {
 POINTS_PER_TICKET = {"تعويض":2, "سيناريو":5, "طلب رتبة":2, "شكوى":2, "دعم فني":2, "شراء":2}
 
 FILE="points.json"
+RAQABA_FILE="raqaba_points.json"
+CLAIM_LOCKS = {}
+def get_lock(ch_id):
+    if ch_id not in CLAIM_LOCKS:
+        CLAIM_LOCKS[ch_id] = asyncio.Lock()
+    return CLAIM_LOCKS[ch_id]
+
 def load():
     try:
         with open(FILE,"r") as f: return json.load(f)
@@ -60,9 +69,24 @@ def save(d):
 def add_points(uid, amount):
     d=load(); uid=str(uid); d[uid]=d.get(uid,0)+amount; save(d); return d[uid]
 def get_points(uid): return load().get(str(uid),0)
+
+def load_raqaba():
+    try:
+        with open(RAQABA_FILE,"r") as f: return json.load(f)
+    except: return {}
+def save_raqaba(d):
+    with open(RAQABA_FILE,"w") as f: json.dump(d,f)
+def add_raqaba(uid, amount):
+    d=load_raqaba(); uid=str(uid); d[uid]=d.get(uid,0)+amount
+    if d[uid] < 0: d[uid]=0
+    save_raqaba(d); return d[uid]
+def get_raqaba(uid): return load_raqaba().get(str(uid),0)
+
 def has_role(m, rid): return rid in [r.id for r in m.roles] or m.guild_permissions.administrator
 def is_middle(m): return has_role(m, MIDDLE_ROLE)
 def is_admin(m): return has_role(m, ADMIN_ROLE)
+def is_supervisor(m): return has_role(m, SUPERVISOR_ROLE)
+def is_raqaba_head(m): return has_role(m, RAQABA_HEAD_ROLE)
 
 def get_ttype_from_channel(ch):
     topic = ch.topic or ""
@@ -187,7 +211,9 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
         ttype = get_ttype_from_channel(ch) or "تعويض"
         pts = POINTS_PER_TICKET.get(ttype,2)
         total_txt=""
-        if claimed:
+        if ttype in ["تعويض","سيناريو"]:
+            total_txt = "\nنقاط الرقابة انحسبت من `-` فقط"
+        elif claimed:
             total = add_points(claimed, pts)
             total_txt = f"\n+{pts} نقطة لـ <@{claimed}> - صار عنده {total} نقطة"
         else:
@@ -258,15 +284,16 @@ class TicketButtons(discord.ui.View):
         if not is_middle(interaction.user) and not is_admin(interaction.user):
             return await interaction.response.send_message("للادارة بس!", ephemeral=True)
         ch = interaction.channel
-        if get_claimed(ch.topic):
-            return await interaction.response.send_message("التذكرة مستلمة اصلا!", ephemeral=True)
-        new_topic = (ch.topic or "") + f"|claimed:{interaction.user.id}"
-        await ch.edit(topic=new_topic)
-        e = discord.Embed(title="تم استلام التذكرة", description=f"تم استلام التذكرة بواسطة {interaction.user.mention}\nالنقاط الحالية: {get_points(interaction.user.id)}\nالنقاط تنحسب لك بس لين تتقفل التذكرة", color=0x00ff00)
-        if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
-        await interaction.response.send_message(embed=e)
-        ttype = get_ttype_from_channel(ch)
-        await send_log(interaction.guild, discord.Embed(title="استلام تذكرة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nاستلمها: {interaction.user.mention}", color=0x00ff00), ttype=ttype)
+        async with get_lock(ch.id):
+            if get_claimed(ch.topic):
+                return await interaction.response.send_message("التذكرة مستلمة اصلا!", ephemeral=True)
+            new_topic = (ch.topic or "") + f"|claimed:{interaction.user.id}"
+            await ch.edit(topic=new_topic)
+            e = discord.Embed(title="تم استلام التذكرة", description=f"تم استلام التذكرة بواسطة {interaction.user.mention}\nالنقاط الحالية: {get_points(interaction.user.id)}\nالنقاط تنحسب لك بس لين تتقفل التذكرة", color=0x00ff00)
+            if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
+            await interaction.response.send_message(embed=e)
+            ttype = get_ttype_from_channel(ch)
+            await send_log(interaction.guild, discord.Embed(title="استلام تذكرة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nاستلمها: {interaction.user.mention}", color=0x00ff00), ttype=ttype)
     @discord.ui.button(label="إلغاء الاستلام", style=discord.ButtonStyle.red, emoji="↩️", custom_id="btn_unclaim", row=0)
     async def unclaim(self, interaction, button):
         ch = interaction.channel
@@ -275,10 +302,11 @@ class TicketButtons(discord.ui.View):
             return await interaction.response.send_message("محد مستلمها!", ephemeral=True)
         if str(interaction.user.id)!=str(claimed) and not interaction.user.guild_permissions.administrator:
             return await interaction.response.send_message("انت مو اللي مستلمها!", ephemeral=True)
-        await ch.edit(topic=remove_claimed(ch.topic))
-        await interaction.response.send_message(f"تم الغاء استلام <@{claimed}> بواسطة {interaction.user.mention}\nما انحسبت له نقاط لان التكت ما تقفل", ephemeral=False)
-        ttype = get_ttype_from_channel(ch)
-        await send_log(interaction.guild, discord.Embed(title="الغاء استلام تذكرة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nكان مستلمها: <@{claimed}>\nالغاه: {interaction.user.mention}", color=0xff9900), ttype=ttype)
+        async with get_lock(ch.id):
+            await ch.edit(topic=remove_claimed(ch.topic))
+            await interaction.response.send_message(f"تم الغاء استلام <@{claimed}> بواسطة {interaction.user.mention}\nما انحسبت له نقاط لان التكت ما تقفل", ephemeral=False)
+            ttype = get_ttype_from_channel(ch)
+            await send_log(interaction.guild, discord.Embed(title="الغاء استلام تذكرة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nكان مستلمها: <@{claimed}>\nالغاه: {interaction.user.mention}", color=0xff9900), ttype=ttype)
 
 class OpenModal(discord.ui.Modal):
     def __init__(self, ttype):
@@ -375,6 +403,41 @@ class PointsEditModal(discord.ui.Modal, title="خصم / اضافة نقاط"):
         await interaction.response.send_message(f"تم! {user.mention} (`{user.name}`) صار عنده {total} نقطة\nالسبب: {self.reason.value}", ephemeral=True)
         await send_log(interaction.guild, discord.Embed(title="تعديل نقاط", description=f"الشخص: {user.mention}\nالكمية: {self.amount.value}\nالسبب: {self.reason.value}\nبواسطة: {interaction.user.mention}\nصار عنده: {total}", color=0xFFD700))
 
+# ===== ازرار الرقابة =====
+class RaqabaEditModal(discord.ui.Modal, title="خصم / اضافة نقاط رقابة"):
+    user_input = discord.ui.TextInput(label="يوزر الشخص", placeholder="مثال: yaseer او @yaseer", required=True)
+    amount = discord.ui.TextInput(label="كم نقطة؟ - للخصم حط سالب", placeholder="مثال: 5 او -5", required=True)
+    reason = discord.ui.TextInput(label="السبب", placeholder="مثال: استلام تكت", required=False)
+    async def on_submit(self, interaction):
+        if not is_supervisor(interaction.user):
+            return await interaction.response.send_message("لازم تكون مشرف وفوق!", ephemeral=True)
+        user = await resolve_user(interaction.guild, self.user_input.value)
+        if not user:
+            return await interaction.response.send_message("ما لقيت الشخص!", ephemeral=True)
+        try: total=add_raqaba(user.id, int(self.amount.value))
+        except: return await interaction.response.send_message("الرقم غلط!", ephemeral=True)
+        await interaction.response.send_message(f"تم! {user.mention} صار عنده **{total} نقطة رقابة**\nالسبب: {self.reason.value}", ephemeral=True)
+        await send_log(interaction.guild, discord.Embed(title="تعديل نقاط رقابة", description=f"الشخص: {user.mention}\nالكمية: {self.amount.value}\nالسبب: {self.reason.value}\nبواسطة: {interaction.user.mention}\nصار عنده: {total}", color=0xFFD700))
+
+class RaqabaView(discord.ui.View):
+    def __init__(self): super().__init__(timeout=None)
+    @discord.ui.button(label="نقاطي", style=discord.ButtonStyle.blurple, custom_id="raqaba_me", row=0)
+    async def me(self, interaction, button):
+        total = get_raqaba(interaction.user.id)
+        await interaction.response.send_message(f"{interaction.user.mention} نقاطك من الاستلام: **{total} نقطة رقابة**", ephemeral=True)
+    @discord.ui.button(label="نقاط الكل", style=discord.ButtonStyle.gray, custom_id="raqaba_all", row=0)
+    async def all(self, interaction, button):
+        d = load_raqaba()
+        if not d: return await interaction.response.send_message("ما فيه نقاط رقابة لسا!", ephemeral=True)
+        top = sorted(d.items(), key=lambda x: x[1], reverse=True)[:15]
+        txt = "\n".join([f"**{i+1}.** <@{uid}> - **{pts} نقطة**" for i,(uid,pts) in enumerate(top)])
+        await interaction.response.send_message(embed=discord.Embed(title="نقاط الكل - الرقابة (من -)", description=txt, color=0xFFD700), ephemeral=True)
+    @discord.ui.button(label="خصم / اضافة نقاط", style=discord.ButtonStyle.green, custom_id="raqaba_edit", row=0)
+    async def edit(self, interaction, button):
+        if not is_supervisor(interaction.user):
+            return await interaction.response.send_message("لازم تكون مشرف وفوق!", ephemeral=True)
+        await interaction.response.send_modal(RaqabaEditModal())
+
 @bot.command(name="بانل")
 async def panel_cmd(ctx):
     if not ctx.author.guild_permissions.administrator: return await ctx.send("ادارة بس!")
@@ -396,7 +459,89 @@ async def points_cmd(ctx):
     await ctx.send(embed=e, view=PointsView())
 
 @bot.event
+async def on_message(message):
+    if message.author.bot or not message.guild:
+        await bot.process_commands(message)
+        return
+    content = message.content.strip()
+    ttype = get_ttype_from_channel(message.channel) if message.channel.topic else None
+    if content == "-" and ttype in ["تعويض","سيناريو"]:
+        if not is_middle(message.author) and not is_admin(message.author):
+            await message.channel.send(f"{message.author.mention} للادارة بس!")
+            await bot.process_commands(message); return
+        async with get_lock(message.channel.id):
+            if get_claimed(message.channel.topic):
+                await message.channel.send(f"{message.author.mention} التذكرة مستلمة اصلا!")
+                await bot.process_commands(message); return
+            new_topic = (message.channel.topic or "") + f"|claimed:{message.author.id}"
+            await message.channel.edit(topic=new_topic)
+            total = add_raqaba(message.author.id, 1)
+            await message.channel.send(f"✅ تم استلام التكت بواسطة {message.author.mention}\nتم اضافة لك نقطة | صار عندك **{total} نقطة رقابة**")
+            await send_log(message.guild, discord.Embed(title="استلام بـ - (رقابة)", description=f"التذكرة: {message.channel.mention}\nالنوع: {ttype}\nاستلمها: {message.author.mention}\nصار عنده: {total} نقطة رقابة", color=0x00ff00), ttype=ttype)
+        await bot.process_commands(message); return
+    if content == "--" and ttype in ["تعويض","سيناريو"]:
+        claimed = get_claimed(message.channel.topic)
+        if not claimed:
+            await message.channel.send("محد مستلمها!")
+            await bot.process_commands(message); return
+        if str(message.author.id)!=str(claimed) and not message.author.guild_permissions.administrator:
+            await message.channel.send("انت مو اللي مستلمها!")
+            await bot.process_commands(message); return
+        async with get_lock(message.channel.id):
+            await message.channel.edit(topic=remove_claimed(message.channel.topic))
+            total = add_raqaba(claimed, -1)
+            await message.channel.send(f"↩️ تم الغاء التكت | نقصت نقطة من <@{claimed}>\nصار عنده **{total} نقطة رقابة**")
+            await send_log(message.guild, discord.Embed(title="الغاء بـ -- (رقابة)", description=f"التذكرة: {message.channel.mention}\nالنوع: {ttype}\nكان مستلمها: <@{claimed}>\nالغاه: {message.author.mention}\nصار عنده: {total} نقطة رقابة", color=0xff9900), ttype=ttype)
+        await bot.process_commands(message); return
+    if content == "-الرقابة":
+        e = discord.Embed(title="نقاط الرقابة", description=f"هلا {message.author.mention}\nاختر من الازرار تحت:", color=0x2a0a5e)
+        if message.guild.banner: e.set_image(url=message.guild.banner.url)
+        if message.guild.icon: e.set_thumbnail(url=message.guild.icon.url)
+        await message.channel.send(embed=e, view=RaqabaView())
+        await bot.process_commands(message); return
+    if content == "-الكل":
+        d = load_raqaba()
+        if not d:
+            await message.channel.send("ما فيه نقاط رقابة لسا!")
+            await bot.process_commands(message); return
+        top = sorted(d.items(), key=lambda x: x[1], reverse=True)[:15]
+        txt = "\n".join([f"**{i+1}.** <@{uid}> - **{pts} نقطة**" for i,(uid,pts) in enumerate(top)])
+        await message.channel.send(embed=discord.Embed(title="نقاط الكل - الرقابة (من -)", description=txt, color=0xFFD700))
+        await bot.process_commands(message); return
+    if content.startswith("-اضافة") or content.startswith("-خصم"):
+        if not is_supervisor(message.author):
+            await message.channel.send("لازم تكون مشرف وفوق!")
+            await bot.process_commands(message); return
+        parts = content.split()
+        if len(parts) < 3:
+            await message.channel.send("الطريقة: `-اضافة @يوزر 5` او `-خصم @يوزر 5`")
+            await bot.process_commands(message); return
+        user = await resolve_user(message.guild, parts[1])
+        if not user:
+            await message.channel.send("ما لقيت الشخص!")
+            await bot.process_commands(message); return
+        try: amt = int(parts[2])
+        except:
+            await message.channel.send("الرقم غلط!")
+            await bot.process_commands(message); return
+        if content.startswith("-خصم"): amt = -abs(amt)
+        else: amt = abs(amt)
+        total = add_raqaba(user.id, amt)
+        await message.channel.send(f"تم! {user.mention} صار عنده **{total} نقطة رقابة**")
+        await send_log(message.guild, discord.Embed(title="تعديل نقاط رقابة", description=f"الشخص: {user.mention}\nالكمية: {amt}\nبواسطة: {message.author.mention}\nصار عنده: {total}", color=0xFFD700))
+        await bot.process_commands(message); return
+    if content == "-تصفير":
+        if not is_raqaba_head(message.author):
+            await message.channel.send("مسؤول الرقابة بس يقدر يصفر!")
+            await bot.process_commands(message); return
+        save_raqaba({})
+        await message.channel.send("✅ تم تصفير كل نقاط الرقابة")
+        await send_log(message.guild, discord.Embed(title="تصفير نقاط الرقابة", description=f"صفرها: {message.author.mention}", color=0xff0000))
+        await bot.process_commands(message); return
+    await bot.process_commands(message)
+
+@bot.event
 async def on_ready():
     print(f"Logged in as {bot.user}")
-    bot.add_view(PanelView()); bot.add_view(TicketButtons()); bot.add_view(PointsView()); bot.add_view(SettingsView())
+    bot.add_view(PanelView()); bot.add_view(TicketButtons()); bot.add_view(PointsView()); bot.add_view(SettingsView()); bot.add_view(RaqabaView())
 bot.run(TOKEN)
