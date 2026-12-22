@@ -153,12 +153,10 @@ async def build_transcript(ch, ttype, opener_id, reason, closer):
             time = msg.created_at.strftime("%d/%m %H:%M")
             author = f"{msg.author.name} ({msg.author.id})"
             content = msg.content or ""
-            # اذا فيه امبد
             if msg.embeds:
                 for emb in msg.embeds:
                     if emb.description:
                         content += f"\n[امبد]: {emb.description[:500]}"
-            # اذا فيه مرفقات
             if msg.attachments:
                 for att in msg.attachments:
                     content += f"\n[مرفق]: {att.url}"
@@ -197,7 +195,6 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
         e = discord.Embed(title="تم قفل التذكرة", description=f"التذكرة: {ch.name}\nالنوع: {ttype}\nالسبب:\n{self.reason.value}\nقفله: {interaction.user.mention}{total_txt}\n\nتم ارفاق ملف فيه كل رسايل التكت 👇", color=0xff0000)
         if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
         if interaction.guild.icon: e.set_thumbnail(url=interaction.guild.icon.url)
-        # سوي ملف الترانسكربت قبل ما ينحذف الروم
         transcript_file = await build_transcript(ch, ttype, opener_id, self.reason.value, interaction.user)
         await send_log(interaction.guild, e, ttype=ttype, file=transcript_file)
         if opener_id:
@@ -296,8 +293,7 @@ class OpenModal(discord.ui.Modal):
             self.q2=discord.ui.TextInput(label="كيف خسرت؟", required=True)
         elif ttype=="طلب رتبة":
             self.q1=discord.ui.TextInput(label="وش الرتبة؟", required=True)
-            self.q2=discord.ui.TextInput(label="عمرك + خبرتك؟", required=True)
-            self.q3=discord.ui.TextInput(label="ليش نعطيك؟", style=discord.TextStyle.paragraph, required=True)
+            self.q2=discord.ui.TextInput(label="ليش نعطيك؟", style=discord.TextStyle.paragraph, required=True)
         elif ttype=="شكوى":
             self.q1=discord.ui.TextInput(label="اسم الاداري / الرقابي؟", required=True)
             self.q2=discord.ui.TextInput(label="وش سوى؟", style=discord.TextStyle.paragraph, required=True)
@@ -383,7 +379,7 @@ class PointsEditModal(discord.ui.Modal, title="خصم / اضافة نقاط"):
 async def panel_cmd(ctx):
     if not ctx.author.guild_permissions.administrator: return await ctx.send("ادارة بس!")
     ch=ctx.guild.get_channel(PANEL_ROOM)
-    e=discord.Embed(title="Brave Town", description="**Tickets**\n\n✦ ─── ･ ｡ﾟ☆: *.☽ .* :☆ﾟ. ─── ✦\n\n**ا خـتـر نـوع الـتـذكـرة مـن الأزرار تـحـت**\nبيفتح لك روم خاص فيك\n\n✦ ─── ･ ｡ﾟ☆: *.☽ .* :☆ﾟ. ─── ✦", color=0x2a0a5e)
+    e=discord.Embed(title="Brave Town", description="**Tickets**\nاختر نوع التذكرة من الازرار تحت\nبيفتح لك روم خاص فيك", color=0x2a0a5e)
     if ctx.guild.banner: e.set_image(url=ctx.guild.banner.url)
     if ctx.guild.icon: e.set_thumbnail(url=ctx.guild.icon.url)
     e.set_footer(text="Brave Town CFW")
