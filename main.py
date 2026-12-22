@@ -34,6 +34,7 @@ LOGS = {
     "دعم فني": 1575600973861228695,
     "شكوى": 1578229455594463272,
     "شراء": 1578229455594463272,
+    "باند تيم": 1578229455594463272,
 }
 
 CATS = {
@@ -43,6 +44,7 @@ CATS = {
     "شكوى": 1584899566757740585,
     "طلب رتبة": 1584900052864999575,
     "شراء": 1584900052864999575,
+    "باند تيم": 1573050539594489926,
 }
 MENTIONS = {
     "دعم فني": 1550653877282410596,
@@ -51,8 +53,9 @@ MENTIONS = {
     "شكوى": 1556683119984255016,
     "تعويض": 1550661068718608604,
     "شراء": 1550648463572729906,
+    "باند تيم": 1572871865121120296,
 }
-POINTS_PER_TICKET = {"تعويض":2, "سيناريو":5, "طلب رتبة":2, "شكوى":2, "دعم فني":2, "شراء":2}
+POINTS_PER_TICKET = {"تعويض":2, "سيناريو":5, "طلب رتبة":2, "شكوى":2, "دعم فني":2, "شراء":2, "باند تيم":2}
 
 FILE="points.json"
 RAQABA_FILE="raqaba_points.json"
@@ -234,7 +237,6 @@ async def force_claim(ch, user_id):
     except: pass
 
 def count_dashes(text):
-    # يعد الشرطات بس، يتجاهل المسافات والحروف الخفية - عشان ---- تشتغل 100%
     t = text.strip().replace(" ", "").replace("\u200b","").replace("\u200f","")
     if not t: return 0
     if set(t) != {"-"}: return 0
@@ -453,6 +455,10 @@ class OpenModal(discord.ui.Modal):
             self.q1=discord.ui.TextInput(label="وش مشكلتك؟", required=True)
             self.q2=discord.ui.TextInput(label="متى بدت؟", required=True)
             self.q3=discord.ui.TextInput(label="تفاصيل زيادة", style=discord.TextStyle.paragraph, required=False)
+        elif ttype=="باند تيم":
+            self.q1=discord.ui.TextInput(label="وش السبب؟", placeholder="مثال: انبندت ظلم / ابي فك باند", style=discord.TextStyle.paragraph, required=True)
+            self.q2=discord.ui.TextInput(label="معك دليل؟", placeholder="حط رابط الدليل او اشرحه، اذا ما معك اكتب لا", style=discord.TextStyle.paragraph, required=True)
+            self.q3=discord.ui.TextInput(label="يوزرك باللعبة / الايدي؟", placeholder="مثال: yaseer - 123456", required=False)
         else:
             self.q1=discord.ui.TextInput(label="وش تبي تشتري؟", required=True)
             self.q2=discord.ui.TextInput(label="طريقة الدفع؟", required=True)
@@ -475,7 +481,12 @@ class OpenModal(discord.ui.Modal):
         set_ticket_info(ch.id, ttype=self.ttype, opener=str(interaction.user.id), clear_claimed_flag=True)
         ans=""
         for c in self.children: ans+=f"**{c.label}:**\n```\n{c.value}\n```\n"
-        e=discord.Embed(title="معلومات تذكرة", description=f"صاحب التذكرة\n{interaction.user.mention}\n\nرقم التذكرة\n#{ch.id}\n\n{ans}", color=0x2a0a5e)
+        # باند تيم: فوق نوع مكتوب بخط صغير
+        if self.ttype == "باند تيم":
+            desc = f"-# شكوى | اعتراض على باند | طلب فك باند\n\nصاحب التذكرة\n{interaction.user.mention}\n\nرقم التذكرة\n#{ch.id}\n\n{ans}"
+        else:
+            desc = f"صاحب التذكرة\n{interaction.user.mention}\n\nرقم التذكرة\n#{ch.id}\n\n{ans}"
+        e=discord.Embed(title="معلومات تذكرة", description=desc, color=0x2a0a5e)
         if g.banner: e.set_image(url=g.banner.url)
         if g.icon: e.set_thumbnail(url=g.icon.url)
         e.set_footer(text="Brave Town | Brave Town CFW")
@@ -498,6 +509,8 @@ class PanelView(discord.ui.View):
     async def d(self,i,b): await i.response.send_modal(OpenModal("شكوى"))
     @discord.ui.button(label="شراء", style=discord.ButtonStyle.gray, emoji="🛒", custom_id="p_part", row=1)
     async def f(self,i,b): await i.response.send_modal(OpenModal("شراء"))
+    @discord.ui.button(label="باند تيم", style=discord.ButtonStyle.red, emoji="🔨", custom_id="p_ban", row=2)
+    async def g(self,i,b): await i.response.send_modal(OpenModal("باند تيم"))
 
 class PointsView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
@@ -594,10 +607,8 @@ async def on_message(message):
     ttype = get_ttype_from_channel(message.channel)
     is_ticket = is_ticket_channel(message.channel)
     dash_count = count_dashes(content)
-    # لو الرسالة كلها شرطات، نعرف كم شرطة
     if dash_count >= 1 and (ttype in ["تعويض","سيناريو"] or is_ticket):
         if ttype is None: ttype = "تعويض"
-        # 1 او 4 = استلام احتياطي - مربوطين ببعض
         if dash_count in [1, 4]:
             if not can_claim_raqaba(message.author):
                 await message.channel.send(embed=discord.Embed(title="للرقابة بس!", description=f"{message.author.mention}\n`-` / `----` للرقابة / الوسطى / المشرف فقط", color=0xff0000))
@@ -622,7 +633,6 @@ async def on_message(message):
                 await message.channel.send(embed=e)
                 await send_log(message.guild, discord.Embed(title=f"استلام بـ {'-'*dash_count} (مربوط)", description=f"التذكرة: {message.channel.mention}\nالنوع: {ttype}\nكان مستلمها: <@{old_claimed}>\nاستلمها الحين: {message.author.mention}\nصار عنده: {total} نقطة رقابة", color=0x00ff00), ttype=ttype)
             await bot.process_commands(message); return
-        # 3 = الغاء مشرف
         if dash_count == 3:
             if not can_edit_raqaba(message.author):
                 await message.channel.send(embed=discord.Embed(title="للمشرف بس!", description=f"{message.author.mention}\n`---` للمشرف فقط عشان يلغي استلام الرقابي", color=0xff0000))
@@ -645,7 +655,6 @@ async def on_message(message):
                 await message.channel.send(embed=e)
                 await send_log(message.guild, discord.Embed(title="الغاء بـ --- (مشرف)", description=f"التذكرة: {message.channel.mention}\nالنوع: {ttype}\nكان مستلمها: <@{claimed2}>\nالغاه المشرف: {message.author.mention}\nصار عنده: {total} نقطة رقابة", color=0xff0000), ttype=ttype)
             await bot.process_commands(message); return
-        # 2 = الغاء العضو
         if dash_count == 2:
             if not can_claim_raqaba(message.author):
                 await message.channel.send(embed=discord.Embed(title="للرقابة بس!", description=f"{message.author.mention}\n`--` للرقابة / الوسطى فقط، والمشرف يلغي بـ `---`", color=0xff0000))
