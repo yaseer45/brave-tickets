@@ -188,7 +188,7 @@ class OpenModal(discord.ui.Modal):
             self.q1=discord.ui.TextInput(label="وش مشكلتك؟", required=True)
             self.q2=discord.ui.TextInput(label="متى بدت؟", required=True)
             self.q3=discord.ui.TextInput(label="تفاصيل زيادة", style=discord.TextStyle.paragraph, required=False)
-        else: # شراء
+        else:
             self.q1=discord.ui.TextInput(label="وش تبي تشتري؟", required=True)
             self.q2=discord.ui.TextInput(label="طريقة الدفع؟", required=True)
             self.q3=discord.ui.TextInput(label="تفاصيل زيادة", style=discord.TextStyle.paragraph, required=True)
@@ -262,7 +262,7 @@ class PointsEditModal(discord.ui.Modal, title="خصم / اضافة نقاط"):
 async def panel_cmd(ctx):
     if not ctx.author.guild_permissions.administrator: return await ctx.send("ادارة بس!")
     ch=ctx.guild.get_channel(PANEL_ROOM)
-    e=discord.Embed(title="Brave Town", description="**Tickets**\nاختر نوع التذكرة من الازرار تحت\nبيفتح لك روم خاص فيك\n\nسيناريو\nتعويض\nطلب رتبة\nشكوى على اداري | رقابي\nدعم فني\nشراء", color=0x2a0a5e)
+    e=discord.Embed(title="Brave Town", description="**Tickets**\n\n✦ ─── ･ ｡ﾟ☆: *.☽ .* :☆ﾟ. ─── ✦\n\n**ا خـتـر نـوع الـتـذكـرة مـن الأزرار تـحـت**\nبيفتح لك روم خاص فيك\n\n✦ ─── ･ ｡ﾟ☆: *.☽ .* :☆ﾟ. ─── ✦", color=0x2a0a5e)
     if ctx.guild.banner: e.set_image(url=ctx.guild.banner.url)
     if ctx.guild.icon: e.set_thumbnail(url=ctx.guild.icon.url)
     e.set_footer(text="Brave Town CFW")
