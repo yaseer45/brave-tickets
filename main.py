@@ -57,6 +57,8 @@ POINTS_PER_TICKET = {"تعويض":2, "سيناريو":5, "طلب رتبة":2, "�
 FILE="points.json"
 RAQABA_FILE="raqaba_points.json"
 CLAIM_LOCKS = {}
+# ذاكرة المستلمين - عشان الالغاء يفتح التكت على طول لاي رقابي ثاني
+CLAIMED_BY = {}
 def get_lock(ch_id):
     if ch_id not in CLAIM_LOCKS:
         CLAIM_LOCKS[ch_id] = asyncio.Lock()
@@ -139,6 +141,29 @@ def remove_claimed(topic):
     parts = [p for p in parts if not p.startswith("claimed:")]
     return "|".join(parts)
 
+# الدالة الجديدة: تجيب المستلم من الذاكرة اولا، واذا مو موجود تجيبه من التوبيك
+def get_claimed_for_channel(ch):
+    if ch.id in CLAIMED_BY:
+        return CLAIMED_BY[ch.id]
+    c = get_claimed(ch.topic)
+    if c:
+        CLAIMED_BY[ch.id] = c
+    return c
+
+async def set_claimed(ch, user_id):
+    CLAIMED_BY[ch.id] = int(user_id)
+    try:
+        base = remove_claimed(ch.topic or "")
+        await ch.edit(topic=f"{base}|claimed:{user_id}" if base else f"claimed:{user_id}")
+    except: pass
+
+async def clear_claimed(ch):
+    # اهم شي: نمسح من الذاكرة عشان الثاني يقدر يستلم على طول
+    CLAIMED_BY.pop(ch.id, None)
+    try:
+        await ch.edit(topic=remove_claimed(ch.topic or ""))
+    except: pass
+
 async def resolve_user(guild, text):
     if not text: return None
     t = text.strip().replace("<@","").replace("<@!","").replace(">","").replace("@","").strip()
@@ -211,7 +236,7 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
     reason = discord.ui.TextInput(label="سبب القفل؟", placeholder="مثال: تم حل المشكلة", style=discord.TextStyle.paragraph, required=True)
     async def on_submit(self, interaction):
         ch = interaction.channel
-        claimed = get_claimed(ch.topic)
+        claimed = get_claimed_for_channel(ch)
         opener_id = get_opener_id(ch)
         ttype = get_ttype_from_channel(ch) or "تعويض"
         pts = POINTS_PER_TICKET.get(ttype,2)
@@ -237,6 +262,7 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
                 await opener.send(embed=dm)
             except: pass
         await interaction.response.send_message(embed=e)
+        CLAIMED_BY.pop(ch.id, None)
         await asyncio.sleep(4)
         try: await ch.delete(reason=self.reason.value)
         except: pass
@@ -286,15 +312,13 @@ class TicketButtons(discord.ui.View):
         await interaction.response.send_message("اختر من القائمة:", view=SettingsView(), ephemeral=True)
     @discord.ui.button(label="الاستلام", style=discord.ButtonStyle.gray, emoji="🎯", custom_id="btn_claim", row=0)
     async def claim(self, interaction, button):
-        # زر الاستلام بس للاداري
         if not is_only_admin(interaction.user):
-            return await interaction.response.send_message("زر الاستلام للاداري بس! الرقابة تستلم بـ `-`", ephemeral=True)
+            return await interaction.response.send_message("ذا للادارة بس!", ephemeral=True)
         ch = interaction.channel
         async with get_lock(ch.id):
-            if get_claimed(ch.topic):
+            if get_claimed_for_channel(ch):
                 return await interaction.response.send_message("التذكرة مستلمة اصلا!", ephemeral=True)
-            new_topic = (ch.topic or "") + f"|claimed:{interaction.user.id}"
-            await ch.edit(topic=new_topic)
+            await set_claimed(ch, interaction.user.id)
             e = discord.Embed(title="تم استلام التذكرة", description=f"تم استلام التذكرة بواسطة {interaction.user.mention}", color=0x00ff00)
             if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
             await interaction.response.send_message(embed=e)
@@ -302,18 +326,17 @@ class TicketButtons(discord.ui.View):
             await send_log(interaction.guild, discord.Embed(title="استلام تذكرة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nاستلمها: {interaction.user.mention}", color=0x00ff00), ttype=ttype)
     @discord.ui.button(label="إلغاء الاستلام", style=discord.ButtonStyle.red, emoji="↩️", custom_id="btn_unclaim", row=0)
     async def unclaim(self, interaction, button):
-        # زر الغاء الاستلام بس للاداري
         if not is_only_admin(interaction.user):
-            return await interaction.response.send_message("زر الغاء الاستلام للاداري بس! الرقابة تلغي بـ `--` والمشرف بـ `---`", ephemeral=True)
+            return await interaction.response.send_message("ذا للادارة بس!", ephemeral=True)
         ch = interaction.channel
-        claimed = get_claimed(ch.topic)
+        claimed = get_claimed_for_channel(ch)
         if not claimed:
             return await interaction.response.send_message("محد مستلمها!", ephemeral=True)
         async with get_lock(ch.id):
-            claimed2 = get_claimed(ch.topic)
+            claimed2 = get_claimed_for_channel(ch)
             if not claimed2:
                 return await interaction.response.send_message("محد مستلمها!", ephemeral=True)
-            await ch.edit(topic=remove_claimed(ch.topic))
+            await clear_claimed(ch)
             ttype = get_ttype_from_channel(ch)
             await interaction.response.send_message(f"تم الغاء استلام <@{claimed2}> بواسطة الاداري {interaction.user.mention}\nالتكت صار فاضي ويقدر واحد ثاني يستلمه", ephemeral=False)
             await send_log(interaction.guild, discord.Embed(title="الغاء استلام تذكرة (زر - اداري)", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nكان مستلمها: <@{claimed2}>\nالغاه: {interaction.user.mention}", color=0xff9900), ttype=ttype)
@@ -474,21 +497,21 @@ async def on_message(message):
         return
     content = message.content.strip()
     ttype = get_ttype_from_channel(message.channel) if message.channel.topic else None
-    # --- المشرف يلغي استلام اي رقابي - لازم قبل -- عشان ما يتلخبط
+    # --- المشرف يلغي استلام اي رقابي
     if content == "---" and ttype in ["تعويض","سيناريو"]:
         if not can_edit_raqaba(message.author):
             await message.channel.send(embed=discord.Embed(title="للمشرف بس!", description=f"{message.author.mention}\n`---` للمشرف فقط عشان يلغي استلام الرقابي", color=0xff0000))
             await bot.process_commands(message); return
-        claimed = get_claimed(message.channel.topic)
+        claimed = get_claimed_for_channel(message.channel)
         if not claimed:
             await message.channel.send("محد مستلمها!")
             await bot.process_commands(message); return
         async with get_lock(message.channel.id):
-            claimed2 = get_claimed(message.channel.topic)
+            claimed2 = get_claimed_for_channel(message.channel)
             if not claimed2:
                 await message.channel.send("محد مستلمها!")
                 await bot.process_commands(message); return
-            await message.channel.edit(topic=remove_claimed(message.channel.topic))
+            await clear_claimed(message.channel)
             total = add_raqaba(claimed2, -1)
             e = discord.Embed(title="↩️ تم الغاء التكت من المشرف", description=f"**اللي كان مستلمه (رقابي):** <@{claimed2}>\n**اللي الغاه (مشرف):** {message.author.mention}\n**نوع التكت:** {ttype}\n**التكت:** {message.channel.mention}\n\n**💔 راحت منك نقطة!**\n**نقاطك الحين:** `{total} نقطة رقابة`\n\nالتكت صار فاضي، يقدر واحد ثاني من الرقابة يستلمه بـ `-`", color=0xff0000)
             if message.guild.banner: e.set_image(url=message.guild.banner.url)
@@ -497,18 +520,17 @@ async def on_message(message):
             await message.channel.send(embed=e)
             await send_log(message.guild, discord.Embed(title="الغاء بـ --- (مشرف)", description=f"التذكرة: {message.channel.mention}\nالنوع: {ttype}\nكان مستلمها: <@{claimed2}>\nالغاه المشرف: {message.author.mention}\nصار عنده: {total} نقطة رقابة", color=0xff0000), ttype=ttype)
         await bot.process_commands(message); return
-    # - استلام بس للرقابة
     if content == "-" and ttype in ["تعويض","سيناريو"]:
         if not is_raqaba(message.author):
             e = discord.Embed(title="للرقابة بس!", description=f"{message.author.mention}\n`-` للرقابة فقط", color=0xff0000)
             await message.channel.send(embed=e)
             await bot.process_commands(message); return
         async with get_lock(message.channel.id):
-            if get_claimed(message.channel.topic):
-                await message.channel.send(f"{message.author.mention} التذكرة مستلمة اصلا من <@{get_claimed(message.channel.topic)}>")
+            claimed_now = get_claimed_for_channel(message.channel)
+            if claimed_now:
+                await message.channel.send(f"{message.author.mention} التذكرة مستلمة اصلا من <@{claimed_now}>")
                 await bot.process_commands(message); return
-            new_topic = (message.channel.topic or "") + f"|claimed:{message.author.id}"
-            await message.channel.edit(topic=new_topic)
+            await set_claimed(message.channel, message.author.id)
             total = add_raqaba(message.author.id, 1)
             e = discord.Embed(title="✅ تم استلام التكت", description=f"**المستلم:** {message.author.mention}\n**نوع التكت:** {ttype}\n**التكت:** {message.channel.mention}\n\n**🎁 جتك نقطة!**\n**نقاطك الحين:** `{total} نقطة رقابة`", color=0x00ff00)
             if message.guild.banner: e.set_image(url=message.guild.banner.url)
@@ -517,12 +539,11 @@ async def on_message(message):
             await message.channel.send(embed=e)
             await send_log(message.guild, discord.Embed(title="استلام بـ - (رقابة)", description=f"التذكرة: {message.channel.mention}\nالنوع: {ttype}\nاستلمها: {message.author.mention}\nصار عنده: {total} نقطة رقابة", color=0x00ff00), ttype=ttype)
         await bot.process_commands(message); return
-    # -- الغاء بس للرقابة اللي استلم بنفسه
     if content == "--" and ttype in ["تعويض","سيناريو"]:
         if not is_raqaba(message.author):
             await message.channel.send(embed=discord.Embed(title="للرقابة بس!", description=f"{message.author.mention}\n`--` للرقابة فقط، والمشرف يلغي بـ `---`", color=0xff0000))
             await bot.process_commands(message); return
-        claimed = get_claimed(message.channel.topic)
+        claimed = get_claimed_for_channel(message.channel)
         if not claimed:
             await message.channel.send("محد مستلمها!")
             await bot.process_commands(message); return
@@ -530,14 +551,14 @@ async def on_message(message):
             await message.channel.send("انت مو اللي مستلمها! بس اللي استلم يقدر يلغي بـ `--`، والمشرف يلغي بـ `---`")
             await bot.process_commands(message); return
         async with get_lock(message.channel.id):
-            claimed2 = get_claimed(message.channel.topic)
+            claimed2 = get_claimed_for_channel(message.channel)
             if not claimed2:
                 await message.channel.send("محد مستلمها!")
                 await bot.process_commands(message); return
             if str(message.author.id) != str(claimed2):
                 await message.channel.send("انت مو اللي مستلمها!")
                 await bot.process_commands(message); return
-            await message.channel.edit(topic=remove_claimed(message.channel.topic))
+            await clear_claimed(message.channel)
             total = add_raqaba(claimed2, -1)
             e = discord.Embed(title="↩️ تم الغاء التكت", description=f"**اللي كان مستلمه:** <@{claimed2}>\n**اللي الغاه:** {message.author.mention}\n**نوع التكت:** {ttype}\n**التكت:** {message.channel.mention}\n\n**💔 راحت منك نقطة!**\n**نقاطك الحين:** `{total} نقطة رقابة`\n\nالتكت صار فاضي، يقدر واحد ثاني من الرقابة يستلمه بـ `-`", color=0xff9900)
             if message.guild.banner: e.set_image(url=message.guild.banner.url)
