@@ -26,6 +26,7 @@ RAQABA_ROLE = 1550661068718608604
 SUPERVISOR_EDIT_ROLE = 1550659678520737792
 RAQABA_HEAD_ROLE = ADMIN_ROLE
 SUPERVISOR_ROLE = MIDDLE_ROLE
+TRANSFER_ROLE = 1580752354981056603
 
 LOGS = {
     "تعويض": 1552720241220391064,
@@ -124,6 +125,14 @@ def can_claim_raqaba(m):
     roles = [r.id for r in m.roles]
     if RAQABA_ROLE in roles: return True
     if MIDDLE_ROLE in roles: return True
+    if SUPERVISOR_EDIT_ROLE in roles: return True
+    if ADMIN_ROLE in roles: return True
+    if m.guild_permissions.administrator: return True
+    return False
+# تحويل الاستلام: رتبة التحويل + المشرف + الاداري بس
+def can_transfer(m):
+    roles = [r.id for r in m.roles]
+    if TRANSFER_ROLE in roles: return True
     if SUPERVISOR_EDIT_ROLE in roles: return True
     if ADMIN_ROLE in roles: return True
     if m.guild_permissions.administrator: return True
@@ -375,6 +384,45 @@ class SummonModal(discord.ui.Modal, title="استدعاء شخص"):
         except: pass
         await interaction.response.send_message(f"تم استدعاء {user.mention} (`{user.name}`) بالخاص", ephemeral=True)
 
+# تحويل الاستلام
+class TransferModal(discord.ui.Modal, title="تحويل استلام الى شخص"):
+    user_input = discord.ui.TextInput(label="يوزر الشخص الجديد", placeholder="مثال: yaseer او @yaseer او الايدي", required=True)
+    reason = discord.ui.TextInput(label="سبب التحويل", placeholder="مثال: مشغول / طلب منه", style=discord.TextStyle.paragraph, required=True)
+    async def on_submit(self, interaction):
+        if not can_transfer(interaction.user):
+            return await interaction.response.send_message("ما تقدر تحول! بس رتبة التحويل + المشرف يقدرون يحولون", ephemeral=True)
+        ch = interaction.channel
+        old_claimed = get_claimed_for_channel(ch)
+        if not old_claimed:
+            return await interaction.response.send_message("محد مستلمها الحين! خله يستلم بـ `-` اول", ephemeral=True)
+        new_user = await resolve_user(interaction.guild, self.user_input.value)
+        if not new_user:
+            return await interaction.response.send_message("ما لقيت الشخص الجديد! تأكد من اليوزر وانه بالسيرفر", ephemeral=True)
+        if str(new_user.id) == str(old_claimed):
+            return await interaction.response.send_message("هو نفسه اللي مستلمها اصلا!", ephemeral=True)
+        if new_user.bot:
+            return await interaction.response.send_message("ما تقدر تحول لبوت!", ephemeral=True)
+        ttype = get_ttype_from_channel(ch) or "تعويض"
+        async with get_lock(ch.id):
+            old2 = get_claimed_for_channel(ch)
+            if not old2:
+                return await interaction.response.send_message("محد مستلمها الحين!", ephemeral=True)
+            await force_claim(ch, new_user.id)
+            # الرقابة / تعويض و سيناريو: نقل النقطة
+            points_txt = ""
+            if ttype in ["تعويض","سيناريو"]:
+                old_total = add_raqaba(old2, -1)
+                new_total = add_raqaba(new_user.id, 1)
+                points_txt = f"\n**النقاط:**\n<@{old2}> راحت منه نقطة، صار عنده `{old_total}`\n{new_user.mention} جته نقطة، صار عنده `{new_total}`"
+            else:
+                points_txt = f"\n**النقاط:** ما تغيرت، التحويل بس ينقل الاستلام"
+            e = discord.Embed(title="🔄 تم تحويل الاستلام", description=f"**التكت:** {ch.mention}\n**النوع:** {ttype}\n**من:** <@{old2}>\n**الى:** {new_user.mention}\n**حوله:** {interaction.user.mention}\n**السبب:** {self.reason.value}{points_txt}", color=0x00ccff)
+            if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
+            if interaction.guild.icon: e.set_thumbnail(url=interaction.guild.icon.url)
+            e.set_footer(text="Brave Town | تحويل الاستلام")
+            await interaction.response.send_message(embed=e)
+            await send_log(interaction.guild, discord.Embed(title="تحويل استلام", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nمن: <@{old2}>\nالى: {new_user.mention}\nحوله: {interaction.user.mention}\nالسبب: {self.reason.value}{points_txt}", color=0x00ccff), ttype=ttype)
+
 class SettingsView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
     @discord.ui.select(placeholder="اعدادات التذكرة", custom_id="ticket_settings", options=[
@@ -383,12 +431,17 @@ class SettingsView(discord.ui.View):
         discord.SelectOption(label="استدعاء شخص", emoji="📩", value="summon"),
         discord.SelectOption(label="استدعاء الوسطى", emoji="📢", value="summon_middle"),
         discord.SelectOption(label="استدعاء العليا", emoji="👑", value="summon_high"),
+        discord.SelectOption(label="تحويل استلام الى شخص", emoji="🔄", value="transfer"),
     ])
     async def select(self, interaction, select):
         v = select.values[0]
         if v=="rename": await interaction.response.send_modal(RenameModal())
         elif v=="close": await interaction.response.send_modal(CloseModal())
         elif v=="summon": await interaction.response.send_modal(SummonModal())
+        elif v=="transfer":
+            if not can_transfer(interaction.user):
+                return await interaction.response.send_message("ما تقدر تحول! بس رتبة التحويل + المشرف يقدرون يحولون", ephemeral=True)
+            await interaction.response.send_modal(TransferModal())
         elif v=="summon_middle":
             if not is_middle(interaction.user):
                 return await interaction.response.send_message("الوسطى وفوق بس!", ephemeral=True)
@@ -481,7 +534,6 @@ class OpenModal(discord.ui.Modal):
         set_ticket_info(ch.id, ttype=self.ttype, opener=str(interaction.user.id), clear_claimed_flag=True)
         ans=""
         for c in self.children: ans+=f"**{c.label}:**\n```\n{c.value}\n```\n"
-        # باند تيم: فوق نوع مكتوب بخط صغير
         if self.ttype == "باند تيم":
             desc = f"-# شكوى | اعتراض على باند | طلب فك باند\n\nصاحب التذكرة\n{interaction.user.mention}\n\nرقم التذكرة\n#{ch.id}\n\n{ans}"
         else:
