@@ -22,7 +22,6 @@ LOG_ROOM = 1575600973861228695
 ADMIN_ROLE = 1550653877282410596
 MIDDLE_ROLE = 1556683119984255016
 
-# لوجات حسب نوع التكت
 LOGS = {
     "تعويض": 1552720241220391064,
     "سيناريو": 1552720241220391064,
@@ -99,6 +98,36 @@ def remove_claimed(topic):
     parts = [p for p in parts if not p.startswith("claimed:")]
     return "|".join(parts)
 
+async def resolve_user(guild, text):
+    # يقبل: ايدي، منشن <@123>، @yaseer، yaseer، yaseer#1234
+    if not text: return None
+    t = text.strip().replace("<@","").replace("<@!","").replace(">","").replace("@","").strip()
+    # اذا ايدي
+    if t.isdigit():
+        try: return await bot.fetch_user(int(t))
+        except: pass
+        m = guild.get_member(int(t))
+        if m: return m
+    # اذا يوزر#رقم
+    if "#" in t:
+        t = t.split("#")[0]
+    # دور بالاسم
+    m = guild.get_member_named(t)
+    if m: return m
+    t_low = t.lower()
+    for m in guild.members:
+        if m.name.lower() == t_low or m.display_name.lower() == t_low:
+            return m
+    for m in guild.members:
+        if m.name.lower().startswith(t_low) or m.display_name.lower().startswith(t_low):
+            return m
+    # اخر محاولة: بحث بالسيرفر
+    try:
+        async for m in guild.search_members(t, limit=5):
+            return m
+    except: pass
+    return None
+
 class RenameModal(discord.ui.Modal, title="تغيير اسم التذكرة"):
     name = discord.ui.TextInput(label="الاسم الجديد", placeholder="مثال: ticket-yaseer", required=True)
     async def on_submit(self, interaction):
@@ -132,20 +161,19 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
         except: pass
 
 class SummonModal(discord.ui.Modal, title="استدعاء شخص"):
-    uid = discord.ui.TextInput(label="ايدي الشخص / منشنه", placeholder="مثال: 123456789", required=True)
+    user_input = discord.ui.TextInput(label="يوزر الشخص", placeholder="مثال: yaseer او @yaseer او الايدي", required=True)
     msg = discord.ui.TextInput(label="رسالة الاستدعاء", placeholder="مثال: تعال تذكرتك", required=False)
     async def on_submit(self, interaction):
         g = interaction.guild
-        try: user = await bot.fetch_user(int(self.uid.value.replace("<@","").replace(">","").replace("!","")))
-        except: user = None
+        user = await resolve_user(g, self.user_input.value)
         if not user:
-            return await interaction.response.send_message("ما لقيت الشخص!", ephemeral=True)
+            return await interaction.response.send_message("ما لقيت الشخص! تأكد من اليوزر وانه بالسيرفر", ephemeral=True)
         em = discord.Embed(title="تم استدعائك الى تذكرة", description=f"السيرفر: {g.name}\nالتذكرة: {interaction.channel.mention}\nمن: {interaction.user.mention}\nالرسالة: {self.msg.value or 'تعال للتذكرة'}", color=0x2a0a5e)
         if g.banner: em.set_image(url=g.banner.url)
         if g.icon: em.set_thumbnail(url=g.icon.url)
         try: await user.send(embed=em)
         except: pass
-        await interaction.response.send_message(f"تم استدعاء {user.mention} بالخاص", ephemeral=True)
+        await interaction.response.send_message(f"تم استدعاء {user.mention} (`{user.name}`) بالخاص", ephemeral=True)
 
 class SettingsView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
@@ -281,14 +309,17 @@ class PointsView(discord.ui.View):
         await interaction.response.send_modal(PointsEditModal())
 
 class PointsEditModal(discord.ui.Modal, title="خصم / اضافة نقاط"):
-    uid = discord.ui.TextInput(label="ايدي الشخص", placeholder="ايدي الديسكورد", required=True)
+    user_input = discord.ui.TextInput(label="يوزر الشخص", placeholder="مثال: yaseer او @yaseer او الايدي", required=True)
     amount = discord.ui.TextInput(label="كم نقطة؟ - للخصم حط سالب", placeholder="مثال: 5 او -5", required=True)
     reason = discord.ui.TextInput(label="السبب", placeholder="مثال: تعويض", required=False)
     async def on_submit(self, interaction):
-        try: total=add_points(int(self.uid.value), int(self.amount.value))
-        except: return await interaction.response.send_message("الايدي او الرقم غلط!", ephemeral=True)
-        await interaction.response.send_message(f"تم! <@{self.uid.value}> صار عنده {total} نقطة\nالسبب: {self.reason.value}", ephemeral=True)
-        await send_log(interaction.guild, discord.Embed(title="تعديل نقاط", description=f"الشخص: <@{self.uid.value}>\nالكمية: {self.amount.value}\nالسبب: {self.reason.value}\nبواسطة: {interaction.user.mention}\nصار عنده: {total}", color=0xFFD700))
+        user = await resolve_user(interaction.guild, self.user_input.value)
+        if not user:
+            return await interaction.response.send_message("ما لقيت الشخص! تأكد من اليوزر", ephemeral=True)
+        try: total=add_points(user.id, int(self.amount.value))
+        except: return await interaction.response.send_message("الرقم غلط!", ephemeral=True)
+        await interaction.response.send_message(f"تم! {user.mention} (`{user.name}`) صار عنده {total} نقطة\nالسبب: {self.reason.value}", ephemeral=True)
+        await send_log(interaction.guild, discord.Embed(title="تعديل نقاط", description=f"الشخص: {user.mention}\nالكمية: {self.amount.value}\nالسبب: {self.reason.value}\nبواسطة: {interaction.user.mention}\nصار عنده: {total}", color=0xFFD700))
 
 @bot.command(name="بانل")
 async def panel_cmd(ctx):
