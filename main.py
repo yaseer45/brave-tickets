@@ -22,6 +22,16 @@ LOG_ROOM = 1575600973861228695
 ADMIN_ROLE = 1550653877282410596
 MIDDLE_ROLE = 1556683119984255016
 
+# لوجات حسب نوع التكت
+LOGS = {
+    "تعويض": 1552720241220391064,
+    "سيناريو": 1552720241220391064,
+    "طلب رتبة": 1575600973861228695,
+    "دعم فني": 1575600973861228695,
+    "شكوى": 1578229455594463272,
+    "شراء": 1578229455594463272,
+}
+
 CATS = {
     "تعويض": 1584890289976246344,
     "دعم فني": 1584891683538210967,
@@ -53,8 +63,29 @@ def get_points(uid): return load().get(str(uid),0)
 def has_role(m, rid): return rid in [r.id for r in m.roles] or m.guild_permissions.administrator
 def is_middle(m): return has_role(m, MIDDLE_ROLE)
 def is_admin(m): return has_role(m, ADMIN_ROLE)
-async def send_log(guild, embed):
-    ch = guild.get_channel(LOG_ROOM)
+
+def get_ttype_from_channel(ch):
+    topic = ch.topic or ""
+    name = ch.name or ""
+    for k in POINTS_PER_TICKET:
+        if k in topic or k in name:
+            return k
+    return None
+
+async def send_log(guild, embed, ttype=None, channel=None):
+    log_id = None
+    if channel:
+        log_id = channel.id if hasattr(channel, "id") else None
+        if log_id:
+            ch = guild.get_channel(log_id)
+            if ch:
+                await ch.send(embed=embed)
+                return
+    if ttype and ttype in LOGS:
+        log_id = LOGS[ttype]
+    else:
+        log_id = LOG_ROOM
+    ch = guild.get_channel(log_id)
     if ch: await ch.send(embed=embed)
 
 def get_claimed(topic):
@@ -75,16 +106,15 @@ class RenameModal(discord.ui.Modal, title="تغيير اسم التذكرة"):
         try: await interaction.channel.edit(name=self.name.value.replace(" ","-")[:90])
         except: pass
         await interaction.response.send_message(f"تم تغيير اسم التذكرة الى `{self.name.value}`", ephemeral=True)
-        await send_log(interaction.guild, discord.Embed(title="تغيير اسم تذكرة", description=f"من: `{old}`\nالى: `{self.name.value}`\nبواسطة: {interaction.user.mention}\nالروم: {interaction.channel.mention}", color=0xFFD700))
+        ttype = get_ttype_from_channel(interaction.channel)
+        await send_log(interaction.guild, discord.Embed(title="تغيير اسم تذكرة", description=f"من: `{old}`\nالى: `{self.name.value}`\nبواسطة: {interaction.user.mention}\nالروم: {interaction.channel.mention}", color=0xFFD700), ttype=ttype)
 
 class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
     reason = discord.ui.TextInput(label="سبب القفل؟", placeholder="مثال: تم حل المشكلة", style=discord.TextStyle.paragraph, required=True)
     async def on_submit(self, interaction):
         ch = interaction.channel
         claimed = get_claimed(ch.topic)
-        ttype = "تعويض"
-        for k in POINTS_PER_TICKET:
-            if k in ch.name or k in (ch.topic or ""): ttype=k
+        ttype = get_ttype_from_channel(ch) or "تعويض"
         pts = POINTS_PER_TICKET.get(ttype,2)
         total_txt=""
         if claimed:
@@ -92,10 +122,10 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
             total_txt = f"\n+{pts} نقطة لـ <@{claimed}> - صار عنده {total} نقطة"
         else:
             total_txt = "\nما فيه مستلم، ما انحسبت نقاط لأحد"
-        e = discord.Embed(title="تم قفل التذكرة", description=f"التذكرة: {ch.name}\nالسبب:\n{self.reason.value}\nقفله: {interaction.user.mention}{total_txt}", color=0xff0000)
+        e = discord.Embed(title="تم قفل التذكرة", description=f"التذكرة: {ch.name}\nالنوع: {ttype}\nالسبب:\n{self.reason.value}\nقفله: {interaction.user.mention}{total_txt}", color=0xff0000)
         if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
         if interaction.guild.icon: e.set_thumbnail(url=interaction.guild.icon.url)
-        await send_log(interaction.guild, e)
+        await send_log(interaction.guild, e, ttype=ttype)
         await interaction.response.send_message(embed=e)
         await asyncio.sleep(4)
         try: await ch.delete(reason=self.reason.value)
@@ -152,7 +182,8 @@ class TicketButtons(discord.ui.View):
         e = discord.Embed(title="تم استلام التذكرة", description=f"تم استلام التذكرة بواسطة {interaction.user.mention}\nالنقاط الحالية: {get_points(interaction.user.id)}\nالنقاط تنحسب لك بس لين تتقفل التذكرة", color=0x00ff00)
         if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
         await interaction.response.send_message(embed=e)
-        await send_log(interaction.guild, discord.Embed(title="استلام تذكرة", description=f"التذكرة: {ch.mention}\nاستلمها: {interaction.user.mention}", color=0x00ff00))
+        ttype = get_ttype_from_channel(ch)
+        await send_log(interaction.guild, discord.Embed(title="استلام تذكرة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nاستلمها: {interaction.user.mention}", color=0x00ff00), ttype=ttype)
     @discord.ui.button(label="إلغاء الاستلام", style=discord.ButtonStyle.red, emoji="↩️", custom_id="btn_unclaim", row=0)
     async def unclaim(self, interaction, button):
         ch = interaction.channel
@@ -163,7 +194,8 @@ class TicketButtons(discord.ui.View):
             return await interaction.response.send_message("انت مو اللي مستلمها!", ephemeral=True)
         await ch.edit(topic=remove_claimed(ch.topic))
         await interaction.response.send_message(f"تم الغاء استلام <@{claimed}> بواسطة {interaction.user.mention}\nما انحسبت له نقاط لان التكت ما تقفل", ephemeral=False)
-        await send_log(interaction.guild, discord.Embed(title="الغاء استلام تذكرة", description=f"التذكرة: {ch.mention}\nكان مستلمها: <@{claimed}>\nالغاه: {interaction.user.mention}", color=0xff9900))
+        ttype = get_ttype_from_channel(ch)
+        await send_log(interaction.guild, discord.Embed(title="الغاء استلام تذكرة", description=f"التذكرة: {ch.mention}\nالنوع: {ttype}\nكان مستلمها: <@{claimed}>\nالغاه: {interaction.user.mention}", color=0xff9900), ttype=ttype)
 
 class OpenModal(discord.ui.Modal):
     def __init__(self, ttype):
@@ -212,21 +244,21 @@ class OpenModal(discord.ui.Modal):
         ping=f"<@&{MENTIONS[self.ttype]}> {interaction.user.mention}"
         await ch.send(ping, embed=e, view=TicketButtons())
         await interaction.response.send_message(f"تم تذكرتك انفتحت! {ch.mention}", ephemeral=True)
-        await send_log(g, discord.Embed(title=f"تذكرة جديدة - {self.ttype}", description=f"صاحبها: {interaction.user.mention}\nالروم: {ch.mention}\nيمنشن: <@&{MENTIONS[self.ttype]}>", color=0x2a0a5e))
+        await send_log(g, discord.Embed(title=f"تذكرة جديدة - {self.ttype}", description=f"صاحبها: {interaction.user.mention}\nالروم: {ch.mention}\nيمنشن: <@&{MENTIONS[self.ttype]}>", color=0x2a0a5e), ttype=self.ttype)
 
 class PanelView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
-    @discord.ui.button(label="سيناريو", style=discord.ButtonStyle.blurple, custom_id="p_sce", row=0)
-    async def a(self,i,b): await i.response.send_modal(OpenModal("سيناريو"))
-    @discord.ui.button(label="تعويض", style=discord.ButtonStyle.blurple, custom_id="p_comp", row=0)
-    async def b(self,i,b): await i.response.send_modal(OpenModal("تعويض"))
-    @discord.ui.button(label="طلب رتبة", style=discord.ButtonStyle.blurple, custom_id="p_rank", row=0)
-    async def c(self,i,b): await i.response.send_modal(OpenModal("طلب رتبة"))
-    @discord.ui.button(label="شكوى على اداري | رقابي", style=discord.ButtonStyle.red, custom_id="p_complaint", row=1)
-    async def d(self,i,b): await i.response.send_modal(OpenModal("شكوى"))
-    @discord.ui.button(label="دعم فني", style=discord.ButtonStyle.gray, custom_id="p_sup", row=1)
+    @discord.ui.button(label="الدعم الفني", style=discord.ButtonStyle.gray, emoji="🛠️", custom_id="p_sup", row=0)
     async def e(self,i,b): await i.response.send_modal(OpenModal("دعم فني"))
-    @discord.ui.button(label="شراء", style=discord.ButtonStyle.green, custom_id="p_part", row=1)
+    @discord.ui.button(label="طلب رتبة", style=discord.ButtonStyle.gray, emoji="⚙️", custom_id="p_rank", row=0)
+    async def c(self,i,b): await i.response.send_modal(OpenModal("طلب رتبة"))
+    @discord.ui.button(label="طلب تعويض", style=discord.ButtonStyle.gray, emoji="🏷️", custom_id="p_comp", row=0)
+    async def b(self,i,b): await i.response.send_modal(OpenModal("تعويض"))
+    @discord.ui.button(label="طلب سيناريو", style=discord.ButtonStyle.gray, emoji="🎬", custom_id="p_sce", row=0)
+    async def a(self,i,b): await i.response.send_modal(OpenModal("سيناريو"))
+    @discord.ui.button(label="شكوى على اداري | رقابي", style=discord.ButtonStyle.gray, emoji="📢", custom_id="p_complaint", row=1)
+    async def d(self,i,b): await i.response.send_modal(OpenModal("شكوى"))
+    @discord.ui.button(label="شراء", style=discord.ButtonStyle.gray, emoji="🛒", custom_id="p_part", row=1)
     async def f(self,i,b): await i.response.send_modal(OpenModal("شراء"))
 
 class PointsView(discord.ui.View):
