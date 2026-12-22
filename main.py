@@ -28,7 +28,7 @@ CATS = {
     "سيناريو": 1584899169896636526,
     "شكوى": 1584899566757740585,
     "طلب رتبة": 1584900052864999575,
-    "شراكة": 1584900052864999575,
+    "شراء": 1584900052864999575,
 }
 MENTIONS = {
     "دعم فني": 1550653877282410596,
@@ -36,9 +36,9 @@ MENTIONS = {
     "سيناريو": 1550659678520737792,
     "شكوى": 1556683119984255016,
     "تعويض": 1550661068718608604,
-    "شراكة": 1550648463572729906,
+    "شراء": 1550648463572729906,
 }
-POINTS_PER_TICKET = {"تعويض":2, "سيناريو":5, "طلب رتبة":2, "شكوى":2, "دعم فني":2, "شراكة":2}
+POINTS_PER_TICKET = {"تعويض":2, "سيناريو":5, "طلب رتبة":2, "شكوى":2, "دعم فني":2, "شراء":2}
 
 FILE="points.json"
 def load():
@@ -57,6 +57,17 @@ async def send_log(guild, embed):
     ch = guild.get_channel(LOG_ROOM)
     if ch: await ch.send(embed=embed)
 
+def get_claimed(topic):
+    if not topic or "claimed:" not in topic: return None
+    try: return int(topic.split("claimed:")[1].split("|")[0])
+    except: return None
+
+def remove_claimed(topic):
+    if not topic or "claimed:" not in topic: return topic or ""
+    parts = topic.split("|")
+    parts = [p for p in parts if not p.startswith("claimed:")]
+    return "|".join(parts)
+
 class RenameModal(discord.ui.Modal, title="تغيير اسم التذكرة"):
     name = discord.ui.TextInput(label="الاسم الجديد", placeholder="مثال: ticket-yaseer", required=True)
     async def on_submit(self, interaction):
@@ -70,10 +81,7 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
     reason = discord.ui.TextInput(label="سبب القفل؟", placeholder="مثال: تم حل المشكلة", style=discord.TextStyle.paragraph, required=True)
     async def on_submit(self, interaction):
         ch = interaction.channel
-        claimed = None
-        if ch.topic and "claimed:" in ch.topic:
-            try: claimed = int(ch.topic.split("claimed:")[1].split("|")[0])
-            except: pass
+        claimed = get_claimed(ch.topic)
         ttype = "تعويض"
         for k in POINTS_PER_TICKET:
             if k in ch.name or k in (ch.topic or ""): ttype=k
@@ -82,6 +90,8 @@ class CloseModal(discord.ui.Modal, title="قفل التذكرة"):
         if claimed:
             total = add_points(claimed, pts)
             total_txt = f"\n+{pts} نقطة لـ <@{claimed}> - صار عنده {total} نقطة"
+        else:
+            total_txt = "\nما فيه مستلم، ما انحسبت نقاط لأحد"
         e = discord.Embed(title="تم قفل التذكرة", description=f"التذكرة: {ch.name}\nالسبب:\n{self.reason.value}\nقفله: {interaction.user.mention}{total_txt}", color=0xff0000)
         if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
         if interaction.guild.icon: e.set_thumbnail(url=interaction.guild.icon.url)
@@ -135,23 +145,25 @@ class TicketButtons(discord.ui.View):
         if not is_middle(interaction.user) and not is_admin(interaction.user):
             return await interaction.response.send_message("للادارة بس!", ephemeral=True)
         ch = interaction.channel
-        if ch.topic and "claimed:" in ch.topic:
+        if get_claimed(ch.topic):
             return await interaction.response.send_message("التذكرة مستلمة اصلا!", ephemeral=True)
-        await ch.edit(topic=(ch.topic or "")+f"|claimed:{interaction.user.id}")
-        e = discord.Embed(title="تم استلام التذكرة", description=f"تم استلام التذكرة بواسطة {interaction.user.mention}\nالنقاط الحالية: {get_points(interaction.user.id)}", color=0x00ff00)
+        new_topic = (ch.topic or "") + f"|claimed:{interaction.user.id}"
+        await ch.edit(topic=new_topic)
+        e = discord.Embed(title="تم استلام التذكرة", description=f"تم استلام التذكرة بواسطة {interaction.user.mention}\nالنقاط الحالية: {get_points(interaction.user.id)}\nالنقاط تنحسب لك بس لين تتقفل التذكرة", color=0x00ff00)
         if interaction.guild.banner: e.set_image(url=interaction.guild.banner.url)
         await interaction.response.send_message(embed=e)
         await send_log(interaction.guild, discord.Embed(title="استلام تذكرة", description=f"التذكرة: {ch.mention}\nاستلمها: {interaction.user.mention}", color=0x00ff00))
     @discord.ui.button(label="إلغاء الاستلام", style=discord.ButtonStyle.red, emoji="↩️", custom_id="btn_unclaim", row=0)
     async def unclaim(self, interaction, button):
         ch = interaction.channel
-        if not ch.topic or "claimed:" not in ch.topic:
+        claimed = get_claimed(ch.topic)
+        if not claimed:
             return await interaction.response.send_message("محد مستلمها!", ephemeral=True)
-        claimed = ch.topic.split("claimed:")[1].split("|")[0]
-        if str(interaction.user.id)!=claimed and not interaction.user.guild_permissions.administrator:
+        if str(interaction.user.id)!=str(claimed) and not interaction.user.guild_permissions.administrator:
             return await interaction.response.send_message("انت مو اللي مستلمها!", ephemeral=True)
-        await ch.edit(topic=ch.topic.replace(f"|claimed:{claimed}",""))
-        await interaction.response.send_message(f"تم الغاء استلام {interaction.user.mention}", ephemeral=False)
+        await ch.edit(topic=remove_claimed(ch.topic))
+        await interaction.response.send_message(f"تم الغاء استلام <@{claimed}> بواسطة {interaction.user.mention}\nما انحسبت له نقاط لان التكت ما تقفل", ephemeral=False)
+        await send_log(interaction.guild, discord.Embed(title="الغاء استلام تذكرة", description=f"التذكرة: {ch.mention}\nكان مستلمها: <@{claimed}>\nالغاه: {interaction.user.mention}", color=0xff9900))
 
 class OpenModal(discord.ui.Modal):
     def __init__(self, ttype):
@@ -176,10 +188,10 @@ class OpenModal(discord.ui.Modal):
             self.q1=discord.ui.TextInput(label="وش مشكلتك؟", required=True)
             self.q2=discord.ui.TextInput(label="متى بدت؟", required=True)
             self.q3=discord.ui.TextInput(label="تفاصيل زيادة", style=discord.TextStyle.paragraph, required=False)
-        else:
-            self.q1=discord.ui.TextInput(label="اسم سيرفرك؟", required=True)
-            self.q2=discord.ui.TextInput(label="كم عضو؟", required=True)
-            self.q3=discord.ui.TextInput(label="رابط سيرفرك + وش تقدم؟", style=discord.TextStyle.paragraph, required=True)
+        else: # شراء
+            self.q1=discord.ui.TextInput(label="وش تبي تشتري؟", required=True)
+            self.q2=discord.ui.TextInput(label="طريقة الدفع؟", required=True)
+            self.q3=discord.ui.TextInput(label="تفاصيل زيادة", style=discord.TextStyle.paragraph, required=True)
         self.add_item(self.q1); self.add_item(self.q2); self.add_item(self.q3)
     async def on_submit(self, interaction):
         g=interaction.guild
@@ -214,8 +226,8 @@ class PanelView(discord.ui.View):
     async def d(self,i,b): await i.response.send_modal(OpenModal("شكوى"))
     @discord.ui.button(label="دعم فني", style=discord.ButtonStyle.gray, custom_id="p_sup", row=1)
     async def e(self,i,b): await i.response.send_modal(OpenModal("دعم فني"))
-    @discord.ui.button(label="شراء | شراكة", style=discord.ButtonStyle.green, custom_id="p_part", row=1)
-    async def f(self,i,b): await i.response.send_modal(OpenModal("شراكة"))
+    @discord.ui.button(label="شراء", style=discord.ButtonStyle.green, custom_id="p_part", row=1)
+    async def f(self,i,b): await i.response.send_modal(OpenModal("شراء"))
 
 class PointsView(discord.ui.View):
     def __init__(self): super().__init__(timeout=None)
@@ -250,7 +262,7 @@ class PointsEditModal(discord.ui.Modal, title="خصم / اضافة نقاط"):
 async def panel_cmd(ctx):
     if not ctx.author.guild_permissions.administrator: return await ctx.send("ادارة بس!")
     ch=ctx.guild.get_channel(PANEL_ROOM)
-    e=discord.Embed(title="Brave Town", description="**Tickets**\nاختر نوع التذكرة من الازرار تحت\nبيفتح لك روم خاص فيك\n\nسيناريو\nتعويض\nطلب رتبة\nشكوى على اداري | رقابي\nدعم فني\nشراء | شراكة", color=0x2a0a5e)
+    e=discord.Embed(title="Brave Town", description="**Tickets**\nاختر نوع التذكرة من الازرار تحت\nبيفتح لك روم خاص فيك\n\nسيناريو\nتعويض\nطلب رتبة\nشكوى على اداري | رقابي\nدعم فني\nشراء", color=0x2a0a5e)
     if ctx.guild.banner: e.set_image(url=ctx.guild.banner.url)
     if ctx.guild.icon: e.set_thumbnail(url=ctx.guild.icon.url)
     e.set_footer(text="Brave Town CFW")
